@@ -18,6 +18,14 @@ npm test
 npm run build
 ```
 
+## GitHub Pagesで公開
+
+1. GitHubリポジトリの **Settings → Pages** を開き、Build and deploymentのSourceを **GitHub Actions** にします。
+2. この設定を`main`へpushすると、GitHub Actionsがビルドと公開を行います。
+3. Actionsの **Deploy to GitHub Pages** が成功したら、アプリは https://ta1you.github.io/kakeibo-os/ で開けます。
+
+データは公開先サーバーではなく、アクセスしたブラウザの`localStorage`に保存されます。端末・ブラウザ間では自動共有されません。
+
 ## データについて
 
 - 給料配分と実際の入出金は別々に保存・集計します。
