@@ -178,9 +178,14 @@ export const suggestedAllocation = (
   return 0
 }
 
+export const ADJUSTMENT_PREFIX = 'adjust-'
+// 残高調整は「支出」ではないので、支出の集計から除外する
+export const isSpending = (transaction: Transaction) =>
+  transaction.kind === 'expense' && !transaction.id.startsWith(ADJUSTMENT_PREFIX)
+
 export const monthExpenseTotal = (transactions: Transaction[], month: string) =>
   transactions
-    .filter((transaction) => transaction.kind === 'expense' && monthKey(transaction.date) === month)
+    .filter((transaction) => isSpending(transaction) && monthKey(transaction.date) === month)
     .reduce((sum, transaction) => sum + transaction.amount, 0)
 
 export const loanSummary = (payments: LoanPayment[]) => {
@@ -213,7 +218,7 @@ export const categoryActivity = (
     .filter((transaction) => transaction.categoryId === categoryId && transaction.kind === 'income' && monthKey(transaction.date) === month)
     .reduce((sum, transaction) => sum + transaction.amount, 0)
   const expenses = transactions
-    .filter((transaction) => transaction.categoryId === categoryId && transaction.kind === 'expense' && monthKey(transaction.date) === month)
+    .filter((transaction) => transaction.categoryId === categoryId && isSpending(transaction) && monthKey(transaction.date) === month)
     .reduce((sum, transaction) => sum + transaction.amount, 0)
   const transferIn = transfers
     .filter((transfer) => transfer.toCategoryId === categoryId && monthKey(transfer.date) === month)

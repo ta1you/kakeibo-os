@@ -426,9 +426,20 @@ tbody tr:last-child td { border-bottom: 0; }
   .file-import-control { width: 100%; align-items: stretch; flex-direction: column; }
   .file-picker, .file-import-control .primary-button { justify-content: center; width: 100%; }
   .selected-file-name { max-width: 100%; text-align: center; }
-  .mobile-nav { position: fixed; right: 0; bottom: 0; left: 0; z-index: 25; display: flex; justify-content: flex-start; overflow-x: auto; padding: 7px 5px max(7px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface-glass); backdrop-filter: blur(16px); scrollbar-width: none; }
-  .mobile-nav::-webkit-scrollbar { display: none; }
-  .mobile-nav button { display: grid; min-width: 0; flex: 0 0 48px; justify-items: center; gap: 3px; padding: 3px 2px; border: 0; color: var(--muted); background: transparent; font-size: 7px; }
+  .mobile-nav { position: fixed; right: 0; bottom: 0; left: 0; z-index: 25; display: flex; justify-content: space-around; padding: 6px 4px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface-glass); backdrop-filter: blur(16px); }
+  .mobile-nav button { display: grid; min-width: 0; min-height: 48px; flex: 1 1 0; align-content: center; justify-items: center; gap: 3px; padding: 3px 2px; border: 0; color: var(--muted); background: transparent; font-size: 11px; }
   .mobile-nav button.active { color: var(--blue); font-weight: 700; }
+  .more-dots { display: block; height: 20px; font-size: 14px; line-height: 20px; letter-spacing: 1px; }
+  .mobile-more-backdrop { position: fixed; inset: 0; z-index: 26; background: #0e1e3d33; }
+  .mobile-more-sheet { position: fixed; right: 8px; bottom: calc(66px + env(safe-area-inset-bottom)); left: 8px; z-index: 27; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 12px 35px #0e1e3d33; }
+  .mobile-more-sheet button { display: grid; min-height: 56px; justify-items: center; align-content: center; gap: 4px; border: 0; border-radius: 10px; color: var(--ink); background: transparent; font-size: 12px; }
+  .mobile-more-sheet button.active { color: var(--blue); background: var(--surface-glass); font-weight: 700; }
+  .content-area { padding-bottom: 84px; }
   .toast { top: 60px; right: 10px; }
 }
+
+.balance-adjust .adjust-row { display: flex; gap: 8px; align-items: center; }
+.balance-adjust .adjust-row input { flex: 1; min-width: 0; }
+.backup-reminder { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.backup-reminder span { flex: 1 1 200px; }
+

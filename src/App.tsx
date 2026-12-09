@@ -9,7 +9,7 @@ import { loadData, replaceData, saveData } from './services/storage'
 import type { AppData, Category, CategoryKind, LoanPayment, Salary, Transaction, Transfer } from './types'
 import {
   allocationFor, balanceAt, categoryActivity, createInitialData, isValidIntegerAmount, loanSummary, monthExpenseTotal,
-  LOAN_CONTRACT, migrateAppData, monthKey, newId, parseBackup, serializeBackup, suggestedAllocation, totalAllocated,
+  ADJUSTMENT_PREFIX, isSpending, LOAN_CONTRACT, migrateAppData, monthKey, newId, parseBackup, serializeBackup, suggestedAllocation, totalAllocated,
   UNALLOCATED_CATEGORY_ID, yen,
 } from './utils/finance'
 import './App.css'
@@ -50,6 +50,14 @@ const today = () => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 const thisMonth = () => today().slice(0, 7)
+const BACKUP_KEY = 'kakeibo-os-last-backup'
+const BACKUP_REMIND_DAYS = 14
+const readLastBackup = () => {
+  try { return localStorage.getItem(BACKUP_KEY) ?? '' } catch { return '' }
+}
+const daysSince = (date: string) => Math.floor((new Date(`${today()}T00:00:00`).getTime() - new Date(`${date}T00:00:00`).getTime()) / 86400000)
+// スマホ下メニューに常時出す項目（残りは「その他」にまとめる）
+const MOBILE_MAIN_PAGES: Page[] = ['home', 'expenses', 'salary', 'categories']
 const nextPayday = (day: number) => {
   const now = new Date()
   let date = new Date(now.getFullYear(), now.getMonth(), day)
@@ -77,6 +85,9 @@ function App() {
   const [backupFile, setBackupFile] = useState<File | null>(null)
   const backupFileInput = useRef<HTMLInputElement>(null)
   const [month, setMonth] = useState(thisMonth())
+  const [lastBackup, setLastBackup] = useState(readLastBackup)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [adjustTarget, setAdjustTarget] = useState('')
   const [analyticsCategoryId, setAnalyticsCategoryId] = useState('all')
   const [expenseMonth, setExpenseMonth] = useState(thisMonth())
   const [notice, setNotice] = useState('')
@@ -146,7 +157,7 @@ function App() {
     .filter((category) => category.kind === 'coins')
     .reduce((sum, category) => sum + categoryBalance(category), 0)
   const totalIn = data.transactions.filter((item) => item.kind === 'income' && monthKey(item.date) === month).reduce((sum, item) => sum + item.amount, 0)
-  const totalOut = data.transactions.filter((item) => item.kind === 'expense' && monthKey(item.date) === month).reduce((sum, item) => sum + item.amount, 0)
+  const totalOut = data.transactions.filter((item) => isSpending(item) && monthKey(item.date) === month).reduce((sum, item) => sum + item.amount, 0)
   const loan = loanSummary(data.loanPayments)
   const recent = [
     ...data.salaries.map((item) => ({ id: item.id, date: item.payDate, title: '給料を登録', detail: item.memo || '手取り給与', amount: item.netAmount, kind: 'income' as const })),
@@ -161,7 +172,7 @@ function App() {
   const homeSpending = activeCategories.map((category) => ({
     name: category.name,
     value: data.transactions
-      .filter((item) => item.kind === 'expense' && item.categoryId === category.id && monthKey(item.date) === month)
+      .filter((item) => isSpending(item) && item.categoryId === category.id && monthKey(item.date) === month)
       .reduce((sum, item) => sum + item.amount, 0),
   })).filter((item) => item.value > 0)
   const homeTrend = Array.from({ length: 6 }, (_, index) => {
@@ -393,6 +404,27 @@ function App() {
     }
   }
 
+  const markBackup = () => {
+    const stamp = today()
+    try { localStorage.setItem(BACKUP_KEY, stamp) } catch (error) { console.error(error) }
+    setLastBackup(stamp)
+  }
+
+  const adjustBalance = (category: Category) => {
+    if (!isValidIntegerAmount(adjustTarget)) return setNotice('実際の残高は0円以上の整数で入力してください。')
+    const target = inputAmount(adjustTarget)
+    const current = balanceAt(category, data.salaries, data.transactions, data.transfers, today())
+    const diff = target - current
+    if (diff === 0) return setNotice('すでに実際の残高と一致しています。')
+    const timestamp = new Date().toISOString()
+    const transaction: Transaction = {
+      id: `${ADJUSTMENT_PREFIX}${newId()}`, categoryId: category.id, kind: diff > 0 ? 'income' : 'expense', amount: Math.abs(diff),
+      date: today(), title: '残高調整', memo: `${yen(current)} → ${yen(target)}`, createdAt: timestamp, updatedAt: timestamp,
+    }
+    setDataAndNotice({ ...data, transactions: [transaction, ...data.transactions] }, `${category.name}の残高を${yen(target)}に調整しました。`)
+    setAdjustTarget('')
+  }
+
   const downloadBackup = () => {
     const blob = new Blob([serializeBackup(data)], { type: 'application/json' })
     const link = document.createElement('a')
@@ -400,6 +432,7 @@ function App() {
     link.download = `money-management-backup-${today()}.json`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    markBackup()
   }
 
   const exportBackup = async () => {
@@ -423,6 +456,7 @@ function App() {
         await writable.abort()
         throw error
       }
+      markBackup()
       setNotice('バックアップを指定した場所に保存しました。')
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return
@@ -433,9 +467,16 @@ function App() {
 
   const pageTitle = navigation.find((item) => item.id === page)?.label ?? 'ホーム'
 
+  const hasUserData = data.salaries.length > 0 || data.transactions.length > 0
+  const lastBackupDays = lastBackup ? daysSince(lastBackup) : null
+  const backupReminder = !hasUserData || loadError ? '' : lastBackupDays === null
+    ? 'まだバックアップを保存していません。ブラウザのデータが消えると元に戻せないため、一度JSONを保存してください。'
+    : lastBackupDays >= BACKUP_REMIND_DAYS ? `最後のバックアップから${lastBackupDays}日たっています。` : ''
+
   const renderPage = (): ReactNode => {
     if (page === 'home') return (
       <>
+        {backupReminder && <div className="warning-banner backup-reminder"><Shield size={18} /><span>{backupReminder}</span><button className="secondary-button" onClick={() => setPage('settings')}>バックアップする</button></div>}
         <div className="welcome-row">
           <div><p className="eyebrow">{new Date(`${month}-01T00:00:00`).toLocaleDateString('ja-JP', { year: 'numeric', month: 'long' })} の家計</p><h2>お金の流れを、ひと目で。</h2><p className="muted">毎月の配分と、日々の使い道を整理しましょう。</p></div>
           <label className="month-picker"><span>表示月</span><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label>
@@ -443,7 +484,7 @@ function App() {
         <div className="metric-grid">
           <Metric icon={<CircleDollarSign />} label="今月の手取り給与" value={yen(currentIncome)} tone="blue" foot={currentSalary ? `${shortDate(currentSalary.payDate)} 入金` : '給料を登録すると表示されます'} />
           <Metric icon={<Wallet />} label="普段使う総残高" value={yen(totalBalance)} tone="green" foot="500円貯金は含みません" />
-          <Metric icon={<ArrowDownLeft />} label="今月の支出" value={yen(currentExpenses)} tone="orange" foot={`${data.transactions.filter((item) => item.kind === 'expense' && monthKey(item.date) === month).length}件の支出`} />
+          <Metric icon={<ArrowDownLeft />} label="今月の支出" value={yen(currentExpenses)} tone="orange" foot={`${data.transactions.filter((item) => isSpending(item) && monthKey(item.date) === month).length}件の支出`} />
           <Metric icon={<Gauge />} label="未配分残高" value={yen(unallocatedBalance)} tone="purple" foot={currentAllocated > currentIncome ? '配分超過です' : `今月の未配分 ${yen(Math.max(0, currentIncome - currentAllocated))}`} />
         </div>
         {activeCategories.some((category) => category.kind === 'coins') && <section className="coin-reserve-panel" aria-label="別枠の500円貯金">
@@ -531,18 +572,26 @@ function App() {
         <div className="page-intro"><div><p className="eyebrow">YOUR ENVELOPES</p><h2>項目ごとの残高を管理。</h2><p className="muted">配分・入金・支出・移動の履歴から残高を再計算します。</p></div><button className="secondary-button" onClick={() => { setSelectedCategory(''); setCategoryDraft({ id: '', name: '', icon: '✨', kind: 'regular', allocationMode: 'free', baseAllocation: '0', targetBalance: '0', targetAmount: '0', deadline: '', initialBalance: '0', carryover: true, memo: '', sortOrder: String(data.categories.length) }) }}>＋ 新しい項目</button></div>
         <div className="category-layout">
           <section className="panel"><div className="panel-head"><div><h3>管理項目</h3><p className="muted">{activeCategories.length}項目</p></div></div>
-            <div className="category-cards">{activeCategories.map((category) => <button className={`category-card ${detail?.id === category.id ? 'selected' : ''}`} key={category.id} onClick={() => setSelectedCategory(category.id)}><span className="category-icon">{category.icon}</span><span><b>{category.name}</b><small>{category.id === UNALLOCATED_CATEGORY_ID ? '給料の未配分・繰越' : labelMode(category.allocationMode)}</small></span><strong>{yen(categoryBalance(category))}</strong></button>)}</div>
+            <div className="category-cards">{activeCategories.map((category) => <button className={`category-card ${detail?.id === category.id ? 'selected' : ''}`} key={category.id} onClick={() => { setSelectedCategory(category.id); setAdjustTarget('') }}><span className="category-icon">{category.icon}</span><span><b>{category.name}</b><small>{category.id === UNALLOCATED_CATEGORY_ID ? '給料の未配分・繰越' : labelMode(category.allocationMode)}</small></span><strong>{yen(categoryBalance(category))}</strong></button>)}</div>
           </section>
           {detail && <section className="panel category-detail"><div className="panel-head"><div className="detail-title"><span className="category-icon large">{detail.icon}</span><div><h3>{detail.name}</h3><p className="muted">{detail.id === UNALLOCATED_CATEGORY_ID ? '給料の未配分分を自動加算・翌月繰越' : `${labelMode(detail.allocationMode)}・${detail.carryover ? '繰越あり' : '月ごとにリセット'}`}</p>{detail.id === 'parents' && <span className={`payment-status ${(activity?.expenses ?? 0) >= detail.baseAllocation && detail.baseAllocation > 0 ? 'paid' : ''}`}>{(activity?.expenses ?? 0) >= detail.baseAllocation && detail.baseAllocation > 0 ? '今月支払い済み' : '今月未払い'}</span>}</div></div>{detail.id !== UNALLOCATED_CATEGORY_ID && <div className="category-actions"><button className="icon-button" title="項目を編集" onClick={() => editCategory(detail)}><Settings size={17} /></button><button className="icon-button danger-icon" title="項目をアーカイブ" onClick={() => archiveCategory(detail)}><Trash2 size={16} /></button></div>}</div>
             <p className="big-balance">{yen(detailBalance)}</p><p className="muted">現在残高</p>
             <div className="mini-stats"><span>前月からの繰越 <b>{yen(previousBalance)}</b></span><span>今月配分 <b>{yen(activity?.allocation ?? 0)}</b></span><span>追加入金 <b>{yen(activity?.income ?? 0)}</b></span><span>今月支出 <b>{yen(activity?.expenses ?? 0)}</b></span><span>今月増減 <b className={(activity?.change ?? 0) < 0 ? 'negative' : 'positive'}>{yen(activity?.change ?? 0)}</b></span></div>
             {detail.kind === 'coins' && <div className="coin-count"><Coins size={18} /> 500円玉換算 <b>{Math.floor(detailBalance / 500)} 枚</b></div>}
+            <div className="quick-entry balance-adjust">
+              <h4>残高を実際の金額に合わせる</h4>
+              <p className="muted small-note">財布や口座の実際の金額を入力すると、差額を「残高調整」として記録します（支出の集計には含まれません）。</p>
+              <div className="adjust-row">
+                <input type="number" min="0" step="1" inputMode="numeric" aria-label="実際の残高" placeholder={`現在 ${detailBalance}`} value={adjustTarget} onChange={(event) => setAdjustTarget(event.target.value)} />
+                <button type="button" className="secondary-button" disabled={adjustTarget === ''} onClick={() => adjustBalance(detail)}>調整する</button>
+              </div>
+            </div>
             <form className="quick-entry" onSubmit={(event) => submitTransaction(event, undefined, detail.id)}>
               <h4>入金・出金を記録</h4>
               <div className="form-grid two">
                 <Field label="種別"><select value={transactionDraft.kind} onChange={(event) => setTransactionDraft({ ...transactionDraft, kind: event.target.value as 'income' | 'expense', categoryId: detail.id })}><option value="income">入金</option><option value="expense">支出</option></select></Field>
                 <Field label="金額（円）"><input type="number" min="1" step="1" required value={transactionDraft.amount} onChange={(event) => setTransactionDraft({ ...transactionDraft, amount: event.target.value, categoryId: detail.id })} /></Field>
-                <Field label="日付"><input type="date" value={transactionDraft.date} onChange={(event) => setTransactionDraft({ ...transactionDraft, date: event.target.value, categoryId: detail.id })} /></Field>
+                <Field label="日付"><input type="date" required value={transactionDraft.date} onChange={(event) => setTransactionDraft({ ...transactionDraft, date: event.target.value, categoryId: detail.id })} /></Field>
                 <Field label="内容"><input value={transactionDraft.title} onChange={(event) => setTransactionDraft({ ...transactionDraft, title: event.target.value, categoryId: detail.id })} placeholder="例：給油" /></Field>
                   <Field label="メモ"><input value={transactionDraft.memo} onChange={(event) => setTransactionDraft({ ...transactionDraft, memo: event.target.value, categoryId: detail.id })} /></Field>
               </div><CashDenominationCalculator onApply={(amount) => setTransactionDraft((draft) => ({ ...draft, amount: String(amount), categoryId: detail.id }))} /><button className="primary-button full-button"><Plus size={16} /> 履歴に追加</button>
@@ -626,7 +675,7 @@ function App() {
         salary: data.salaries.find((item) => item.month === key)?.netAmount ?? 0,
       }))
       const analyticsCategories = activeCategories.filter((category) => analyticsCategoryId === 'all' || category.id === analyticsCategoryId)
-      const categoryExpenses = analyticsCategories.map((category) => ({ name: category.name, amount: data.transactions.filter((item) => item.kind === 'expense' && item.categoryId === category.id && monthKey(item.date) === month).reduce((sum, item) => sum + item.amount, 0) })).filter((item) => item.amount > 0)
+      const categoryExpenses = analyticsCategories.map((category) => ({ name: category.name, amount: data.transactions.filter((item) => isSpending(item) && item.categoryId === category.id && monthKey(item.date) === month).reduce((sum, item) => sum + item.amount, 0) })).filter((item) => item.amount > 0)
       const distribution = analyticsCategories.map((category) => ({ name: category.name, value: currentSalary ? allocationFor(currentSalary, category.id) : 0 })).filter((item) => item.value > 0)
       const balanceTrend = months.map((key) => {
         const categories = analyticsCategoryId === 'all'
@@ -640,7 +689,7 @@ function App() {
       const year = month.slice(0, 4)
       const yearlySalary = data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + item.netAmount, 0)
       const yearlyAllocated = data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + totalAllocated(item.allocations), 0)
-      const yearlyExpenses = data.transactions.filter((item) => item.kind === 'expense' && item.date.startsWith(year)).reduce((sum, item) => sum + item.amount, 0)
+      const yearlyExpenses = data.transactions.filter((item) => isSpending(item) && item.date.startsWith(year)).reduce((sum, item) => sum + item.amount, 0)
       return <div className="page-stack">
         <div className="page-intro"><div><p className="eyebrow">INSIGHTS</p><h2>数字から、お金の傾向を知る。</h2><p className="muted">給料配分と実際の支出を分けて集計します。項目間移動は支出に含めません。</p></div><div className="analytics-filters"><label className="month-picker"><span>対象年月</span><input type="month" value={month} onChange={(event) => setMonth(event.target.value)} /></label><select aria-label="分析する項目" value={analyticsCategoryId} onChange={(event) => setAnalyticsCategoryId(event.target.value)}><option value="all">すべての項目</option>{activeCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></div></div>
         <div className="metric-grid three-metrics"><Metric icon={<CircleDollarSign />} label={`${year}年 給料合計`} value={yen(yearlySalary)} tone="blue" /><Metric icon={<Wallet />} label={`${year}年 配分合計`} value={yen(yearlyAllocated)} tone="purple" /><Metric icon={<ArrowDownLeft />} label={`${year}年 支出合計`} value={yen(yearlyExpenses)} tone="orange" /></div>
@@ -654,7 +703,7 @@ function App() {
             selectedCategoryName={analyticsCategoryId === 'all' ? '普段使う項目の合計（500円貯金を除く）' : categoryById(analyticsCategoryId)?.name ?? '項目'}
           />
         </Suspense>
-        <section className="panel"><div className="panel-head"><div><h3>項目別年間分析</h3><p className="muted">{year}年</p></div></div><div className="table-scroll"><table><thead><tr><th>項目</th><th>残高</th><th>年間配分</th><th>年間支出</th><th>年間積立額</th></tr></thead><tbody>{analyticsCategories.map((category) => <tr key={category.id}><td>{category.icon} {category.name}</td><td>{yen(categoryBalance(category))}</td><td>{yen(data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + allocationFor(item, category.id), 0))}</td><td>{yen(data.transactions.filter((item) => item.categoryId === category.id && item.kind === 'expense' && item.date.startsWith(year)).reduce((sum, item) => sum + item.amount, 0))}</td><td>{category.kind === 'savings' ? yen(data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + allocationFor(item, category.id), 0)) : '—'}</td></tr>)}</tbody></table></div></section>
+        <section className="panel"><div className="panel-head"><div><h3>項目別年間分析</h3><p className="muted">{year}年</p></div></div><div className="table-scroll"><table><thead><tr><th>項目</th><th>残高</th><th>年間配分</th><th>年間支出</th><th>年間積立額</th></tr></thead><tbody>{analyticsCategories.map((category) => <tr key={category.id}><td>{category.icon} {category.name}</td><td>{yen(categoryBalance(category))}</td><td>{yen(data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + allocationFor(item, category.id), 0))}</td><td>{yen(data.transactions.filter((item) => item.categoryId === category.id && isSpending(item) && item.date.startsWith(year)).reduce((sum, item) => sum + item.amount, 0))}</td><td>{category.kind === 'savings' ? yen(data.salaries.filter((item) => item.month.startsWith(year)).reduce((sum, item) => sum + allocationFor(item, category.id), 0)) : '—'}</td></tr>)}</tbody></table></div></section>
       </div>
     }
 
@@ -714,7 +763,7 @@ function App() {
         <Field label="給料日（毎月）"><select value={data.settings.payday} onChange={(event) => setData({ ...data, settings: { ...data.settings, payday: Number(event.target.value) } })}>{Array.from({ length: 28 }, (_, index) => <option key={index + 1} value={index + 1}>毎月{index + 1}日</option>)}</select></Field>
         <div className="setting-item"><span>表示テーマ</span><div className="theme-switch"><button className={data.settings.theme === 'light' ? 'active' : ''} onClick={() => setTheme('light')}><Sun size={16} />ライト</button><button className={data.settings.theme === 'dark' ? 'active' : ''} onClick={() => setTheme('dark')}><Moon size={16} />ダーク</button></div></div>
       </div></section>
-      <section className="panel backup-panel"><div className="panel-head"><div><h3>バックアップ・復元</h3><p className="muted">全データをバージョン付きJSONで保存・復元します。</p></div></div><div className="backup-actions"><div className="backup-description"><Download size={21} /><div><b>JSONエクスポート</b><p className="muted">給料、配分、項目、履歴、貯金、ローン、設定を出力</p></div></div><button className="secondary-button" onClick={exportBackup}><Download size={16} /> 保存先を選んでエクスポート</button></div><div className="backup-actions"><div className="backup-description"><FileUp size={21} /><div><b>JSONインポート</b><p className="muted">JSONファイルを指定し、形式と内容を確認してから復元します。</p></div></div><div className="file-import-control"><label className="file-picker"><span>{backupFile ? 'JSONファイルを変更' : 'JSONファイルを選択'}</span><input ref={backupFileInput} type="file" accept="application/json,.json" aria-label="復元するJSONファイル" onChange={(event) => setBackupFile(event.target.files?.[0] ?? null)} /></label>{backupFile && <><span className="selected-file-name" title={backupFile.name}>{backupFile.name}</span><button className="primary-button" onClick={handleImport}><FileUp size={16} /> このファイルから復元</button></>}</div></div></section>
+      <section className="panel backup-panel"><div className="panel-head"><div><h3>バックアップ・復元</h3><p className="muted">全データをバージョン付きJSONで保存・復元します。{lastBackup ? `最後のバックアップ: ${lastBackup}（${lastBackupDays}日前）` : 'まだバックアップしていません。'}</p></div></div><div className="backup-actions"><div className="backup-description"><Download size={21} /><div><b>JSONエクスポート</b><p className="muted">給料、配分、項目、履歴、貯金、ローン、設定を出力</p></div></div><button className="secondary-button" onClick={exportBackup}><Download size={16} /> 保存先を選んでエクスポート</button></div><div className="backup-actions"><div className="backup-description"><FileUp size={21} /><div><b>JSONインポート</b><p className="muted">JSONファイルを指定し、形式と内容を確認してから復元します。</p></div></div><div className="file-import-control"><label className="file-picker"><span>{backupFile ? 'JSONファイルを変更' : 'JSONファイルを選択'}</span><input ref={backupFileInput} type="file" accept="application/json,.json" aria-label="復元するJSONファイル" onChange={(event) => setBackupFile(event.target.files?.[0] ?? null)} /></label>{backupFile && <><span className="selected-file-name" title={backupFile.name}>{backupFile.name}</span><button className="primary-button" onClick={handleImport}><FileUp size={16} /> このファイルから復元</button></>}</div></div></section>
       <section className="panel privacy-panel"><Shield size={20} /><div><b>ローカル保存について</b><p>データはブラウザのlocalStorageに保存されます。ブラウザデータの消去や端末の故障に備え、定期的にJSONをダウンロードしてください。Firebaseや外部サービスへ送信しません。</p></div></section>
     </div>
   }
@@ -733,7 +782,9 @@ function App() {
       <div className="content-area">{notice && <div className="toast" role="status"><Check size={16} />{notice}<button onClick={() => setNotice('')} aria-label="閉じる"><X size={15} /></button></div>}{renderPage()}</div>
       <footer className="footer-note">kakei · 毎日の選択を、わかりやすく。</footer>
     </main>
-    <nav className="mobile-nav">{navigation.map((item) => { const Icon = item.icon; const labels: Record<Page, string> = { home: 'ホーム', salary: '給料', categories: '項目', transfers: '移動', expenses: '入出金', analytics: '分析', savings: '貯金', loan: 'ローン', settings: '設定' }; return <button key={item.id} className={page === item.id ? 'active' : ''} onClick={() => setPage(item.id)}><Icon size={18} /><span>{labels[item.id]}</span></button> })}</nav>
+    {moreOpen && <div className="mobile-more-backdrop" onClick={() => setMoreOpen(false)} />}
+    {moreOpen && <div className="mobile-more-sheet" role="menu">{navigation.filter((item) => !MOBILE_MAIN_PAGES.includes(item.id)).map((item) => { const Icon = item.icon; return <button key={item.id} role="menuitem" className={page === item.id ? 'active' : ''} onClick={() => { setPage(item.id); setMoreOpen(false) }}><Icon size={20} /><span>{item.label}</span></button> })}</div>}
+    <nav className="mobile-nav">{MOBILE_MAIN_PAGES.map((id) => { const item = navigation.find((nav) => nav.id === id)!; const Icon = item.icon; const labels: Partial<Record<Page, string>> = { home: 'ホーム', salary: '給料', categories: '項目', expenses: '入出金' }; return <button key={item.id} className={page === item.id && !moreOpen ? 'active' : ''} onClick={() => { setPage(item.id); setMoreOpen(false) }}><Icon size={20} /><span>{labels[item.id] ?? item.label}</span></button> })}<button className={moreOpen || !MOBILE_MAIN_PAGES.includes(page) ? 'active' : ''} aria-expanded={moreOpen} onClick={() => setMoreOpen((open) => !open)}><span className="more-dots" aria-hidden="true">•••</span><span>その他</span></button></nav>
   </div>
 }
 
